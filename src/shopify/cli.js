@@ -96,6 +96,24 @@ export async function authList() {
   return { ok: true, data: res.data?.sessions ?? [] };
 }
 
+// Organizations the CLI's logged-in Shopify account belongs to. Needs a logged-in CLI (`shopify organization list`).
+export async function organizationList() {
+  const res = parseOutput(await run(["organization", "list", "--json", "--no-input"], { timeoutMs: 60_000 }));
+  if (!res.ok) return res;
+  return { ok: true, data: res.data?.organizations ?? [] };
+}
+
+// Every store in one organization: [{ store, name, type, primaryDomain, organizationId, organizationName, ... }].
+// `type` limits it to dev, production, client-transfer or collaborator stores. Without it the CLI leaves out
+// collaborator stores, so callers that want every store also ask for those.
+export async function storeList(organizationId, { type } = {}) {
+  const args = ["store", "list", "--organization-id", String(organizationId), "--json", "--no-input"];
+  if (type) args.push("--type", type);
+  const res = parseOutput(await run(args, { timeoutMs: 90_000 }));
+  if (!res.ok) return res;
+  return { ok: true, data: res.data?.stores ?? [], truncated: res.data?.truncated === true, notice: res.data?.notice };
+}
+
 export async function execute(store, query, { variables, version = DEFAULT_VERSION, allowMutations = false } = {}) {
   const hasVars = variables && Object.keys(variables).length > 0;
   const files = { "op.graphql": query, ...(hasVars && { "variables.json": JSON.stringify(variables) }) };

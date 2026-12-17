@@ -44,13 +44,23 @@ shophop setup protect
 
 This adds rules to `~/.claude/settings.json` so Claude can't change shophop's settings, approve its own copies or read your Shopify tokens. Your other settings are kept and the file is backed up. Restart Claude Code afterwards. Undo it with `--remove`.
 
-**4. Add your stores.** Run `shophop ui`, or ask Claude to "open the shop manager". Then try "list my Shopify stores".
+**4. Add your stores.** Ask Claude to "pick a Shopify store". It shows the stores in your Shopify organization right in the chat, and **Connect** signs a store in read-only. Or run `shophop ui` for the Shop Manager. Then try "list my Shopify stores".
 
 shophop runs on your computer, so claude.ai on the web and mobile can't use it.
 
+## The store picker
+
+Ask Claude to "pick a Shopify store" (tool `pick_store`). The list comes from the Shopify CLI (`shopify organization list` and `shopify store list`), so you don't type domains.
+
+- **Connect** signs the store in **read-only**: Shopify's approval page opens in your browser, asking only for read scopes (products, orders, customers, content, themes).
+- **Grant write…** is a separate step for each store. You tick what Claude may change, and Shopify's page opens again to approve those scopes. Only you can do this, never Claude. Live and collaborator stores show a warning first. Deletes, refunds and archiving stay off; turn them on in the Shop Manager.
+- **Make read-only** turns writes off again.
+
+In Claude apps that support MCP Apps, the picker shows up inside the chat. Elsewhere you get a dropdown form, or Claude lists the stores and asks which one. The list needs a logged-in Shopify CLI (`shopify organization list` must work). Without it you can still connect a store by typing its domain.
+
 ## The Shop Manager
 
-A local page where you add stores and decide what Claude may do on each:
+A local page, laid out like Shopify's Dev Dashboard. **Stores** lists every store in your Shopify organizations, collaboration stores included, with type, plan and what Claude may do on each. Click **Connect** on a row instead of typing a domain; **Add by domain** is there for stores the list doesn't show. The ⋮ menu opens the store in Shopify admin, copies its domain or removes it from shophop. On each store you decide:
 
 - **Short name**: what you call the store when talking to Claude.
 - **Environment**: *Development* or *Production*. Production stores get a red badge, and copies into them need your approval.

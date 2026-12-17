@@ -25,6 +25,39 @@ appendFileSync(`${STATE}.calls`, JSON.stringify({ cmd: args.slice(0, 3).join(" "
 if (args[0] === "version") { process.stdout.write(`${state.version || "4.9.4"}\n`); process.exit(0); }
 if (args.join(" ").startsWith("store auth list")) out({ sessions: state.sessions || [] });
 
+// ---- organization and store list (the store picker) ----
+if (args.join(" ").startsWith("organization list")) {
+  if (state.orgError) err(state.orgError);
+  out({ organizations: state.organizations || [] });
+}
+if (args.join(" ").startsWith("store list")) {
+  const org = flag("--organization-id");
+  // Like the real CLI: collaborator stores only come back with --type collaborator, and often without a `type`.
+  const type = flag("--type");
+  const mine = (state.orgStores || []).filter((s) => s.organizationId === org);
+  const stores = type === "collaborator"
+    ? mine.filter((s) => s.type === "collaborator").map(({ type: _, ...s }) => s)
+    : mine.filter((s) => s.type !== "collaborator" && (!type || s.type === type));
+  out({ stores, organization: { id: org, name: "Org" } });
+}
+
+// ---- store auth: prints the approval link, "waits" for the user, then stores a session with the granted scopes ----
+if (args[0] === "store" && args[1] === "auth") {
+  const scopes = flag("--scopes").split(",");
+  dirty = true;
+  (state.authRequests ||= []).push({ store, scopes });
+  process.stdout.write(`Opening https://${store}/admin/oauth/authorize?scope=${scopes.join(",")} in your browser\n`);
+  if (state.authDelayMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, state.authDelayMs);
+  if (state.authFail) { save(); process.stderr.write("The user declined\n"); process.exit(1); }
+  const granted = state.authGrant || scopes; // tests can pretend Shopify granted less
+  Object.assign(state, JSON.parse(readFileSync(STATE, "utf8")), { authRequests: state.authRequests }); // another sign-in may have finished meanwhile
+  state.sessions = (state.sessions || []).filter((x) => x.store !== store);
+  state.sessions.push({ subdomain: store.split(".")[0], store, scopes: granted, associatedUser: { email: "tester@example.com" } });
+  save();
+  process.stdout.write("Authenticated\n");
+  process.exit(0);
+}
+
 const shop = (state.stores ||= {})[store] ||= { companies: [], customers: [], terms: [], nextId: 100 };
 const gid = (type) => `gid://shopify/${type}/${shop.nextId++}`;
 

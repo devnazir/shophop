@@ -7,6 +7,7 @@ import { registerReadTools } from "./tools/read.js";
 import { registerWriteTools } from "./tools/write.js";
 import { registerBulkTools } from "./tools/bulk.js";
 import { registerCopyTools } from "./tools/copy-companies.js";
+import { registerPickerTools } from "./tools/picker.js";
 
 // Sent to Claude when it connects: how to work with these tools.
 const INSTRUCTIONS = `shophop gives access to several Shopify stores at once through the Admin GraphQL API. Every tool takes an explicit \`shop\`.
@@ -20,15 +21,17 @@ For any other store task (e.g. "create a metaobject in store A"):
 4. For writes: tell the user exactly what will change and on which store, then call shop_mutation. If the store doesn't allow it, say so and offer open_shop_manager. Never try to change shophop's settings any other way.
 5. Check userErrors in every mutation result and report them. Every mutation attempt is logged; shop_audit reads the log.
 6. Move large data with shop_bulk_export (writes a file) instead of pasting it into the conversation. If it returns an operationId, call shop_bulk_status until COMPLETED.
-7. Missing store or scope: call open_shop_manager so the user can sign in or add scopes.`;
+7. Missing store, or the user wants to add or connect one: call pick_store. It lists the stores in the user's Shopify organization; connecting is read-only (connect_store, then connect_status). Missing scope or destructive access: open_shop_manager.
+8. Write access is granted only by the user, per store, in the in-chat store picker or the Shop Manager. Never try to grant it yourself.`;
 
 export function createServer() {
-  const server = new McpServer({ name: "shophop", version: "0.5.1" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "shophop", version: "0.6.0" }, { instructions: INSTRUCTIONS });
   registerStoreTools(server);
   registerReadTools(server);
   registerWriteTools(server);
   registerBulkTools(server);
   registerCopyTools(server);
+  registerPickerTools(server);
   return server;
 }
 

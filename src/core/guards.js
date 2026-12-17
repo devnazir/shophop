@@ -19,7 +19,7 @@ export function checkWrite(shop, mutation) {
   if (!shop.writable) {
     return {
       ok: false, refused: true, fields, auditError: "store is read-only",
-      reason: `Store "${shop.alias}" (${shop.store}) is read-only. Nothing was sent. The user can allow writes for this store in the Shop Manager (open_shop_manager). Do not try to change the config any other way.`,
+      reason: `Store "${shop.alias}" (${shop.store}) is read-only. Nothing was sent. The user can grant write access for this store with Grant write in the store picker (pick_store) or in the Shop Manager (open_shop_manager). Do not try to change the config any other way.`,
     };
   }
   // Nothing recognisable: treat as destructive rather than guess.

@@ -37,6 +37,22 @@
       "description": "List stores, what Claude may do on each, and the Shopify CLI version"
     },
     {
+      "name": "pick_store",
+      "description": "Show the stores in your Shopify organization in the chat, connect one read-only, grant write per store"
+    },
+    {
+      "name": "connect_store",
+      "description": "Connect one store read-only (Shopify's approval page opens in the browser)"
+    },
+    {
+      "name": "connect_status",
+      "description": "Check a store sign-in"
+    },
+    {
+      "name": "make_store_read_only",
+      "description": "Turn off write access for one store"
+    },
+    {
       "name": "open_shop_manager",
       "description": "Open the Shop Manager to add stores, sign in, set access and approve production copies"
     },

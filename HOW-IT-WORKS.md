@@ -46,6 +46,33 @@ What that means in practice:
 - **Tokens refresh themselves.** The CLI handles that.
 - **Removing a store hides it.** The Shopify CLI can't sign out of a store, so **Remove** in the Shop Manager hides the store from shophop instead. Claude can't use it until you restore it or sign in again.
 
+## The in-chat store picker
+
+`pick_store` lists every store in your Shopify organizations. Shopify has no public API for that, so shophop asks the CLI (`shopify organization list`, then `shopify store list --organization-id <id> --json`) and keeps the list for 5 minutes. Each store is merged with what shophop knows: not connected, read only, or write enabled, plus its type (development, live, collaborator, client transfer).
+
+```mermaid
+flowchart LR
+    subgraph chat[In chat]
+      P[Pick a store<br/>from CLI list] --> C[Connected<br/>read only]
+      C -. optional .-> R[Request write<br/>tick areas] --> W[Write enabled<br/>this store only]
+    end
+    subgraph browser[In the browser]
+      AR[Approve read<br/>Shopify page]
+      AW[Approve write<br/>Shopify page]
+    end
+    P -- read scopes only --> AR --> C
+    R --> AW --> W
+```
+
+- **Connect** runs `shopify store auth` with read scopes only and leaves the store read only in shophop. A store Shopify calls live is also marked production.
+- **Grant write** runs `shopify store auth` again, with the read scopes plus `write_<area>` for each area you ticked. shophop marks the store writable only after the CLI reports that Shopify granted those write scopes. Deletes and other destructive changes still need the Shop Manager.
+- **Who can grant write.** The `grant_store_write` tool is marked app-only (`_meta.ui.visibility: ["app"]`), so the host offers it to the picker's buttons and not to Claude. It refuses to run in clients without MCP Apps. And nothing changes until you approve on Shopify's page.
+- **How it is shown.** If the client advertises the MCP Apps extension (`io.modelcontextprotocol/ui`), `pick_store` returns the picker (`ui://shophop/store-picker.html`) to show in the chat. Otherwise, if the client supports elicitation, it asks you with a dropdown of stores that aren't connected yet. If neither works, Claude gets a plain list and asks you.
+- **Sign-in stays on Shopify's page**, in your browser. Shopify doesn't let that page load inside other apps, which protects against fake login pages.
+- **Approval can finish by itself.** If the app is already approved on a store for those scopes, Shopify skips the approval screen and the sign-in completes at once.
+- **Read-only is enforced by shophop, not always by the token.** `shopify store auth` always asks for the requested scopes *plus every scope the store already granted*, and there is no way to drop scopes. So a store that granted write scopes before keeps them in its token after a read-only Connect. shophop still marks it read only and refuses every write, and the picker says the token can still write. A token that truly can't write would need shophop's own sign-in through a custom app.
+- **Hosts that block the picker's tool calls.** Some apps show the picker but don't let it call shophop itself. The list then comes with the `pick_store` result, Connect and Make read-only ask Claude to do it, and Grant write points to the Shop Manager, since Claude can't grant write access.
+
 ## What happens on a tool call
 
 ```mermaid
@@ -80,7 +107,7 @@ Each store has settings that only you can change, in the Shop Manager:
 |---|---|---|
 | **What Claude can do** | Read only | *Read only* refuses every write. *Read & edit* allows creates and updates. *Read, edit & delete* also allows deletes. |
 | **Environment** | Development | *Production* adds a red badge, a `PRODUCTION` banner on Claude's replies about the store, and approvals for copies into it. |
-| **Data Claude can use** | Products, Customers (read) | Becomes the Shopify scopes requested at sign-in. Shopify itself refuses anything outside them. |
+| **Data Claude can use** | Products, Customers (read); stores connected from the picker get products, orders, customers, content and themes (read) | Becomes the Shopify scopes requested at sign-in. Shopify itself refuses anything outside them. |
 
 How a write is judged:
 
@@ -184,6 +211,8 @@ Merge this into `~/.claude/settings.json` (macOS paths shown; `shophop setup pro
 Claude Desktop has no shell or file tools of its own, so it doesn't need these rules, and it asks you before every shophop tool call. If you've installed another extension that can edit files or run commands, don't give it access to `~/.config/shophop/`.
 
 ## Opening the Shop Manager
+
+shophop opens it with the system's URL handler: `open` on macOS, the Windows URL handler on Windows, and `xdg-open` (or `gio`, `sensible-browser`) on Linux. On WSL (Ubuntu on Windows), which often has no Linux browser, it hands the link to Windows (`wslview` or Windows' URL handler), and Windows reaches it through WSL's localhost forwarding. If nothing works, `open_shop_manager` says so; run `shophop ui` in a terminal to get the link. The link holds a secret token, so it is never shown to Claude. In the store picker, the **Shop Manager** button passes it to the app privately.
 
 - `shophop ui` in a terminal (`--no-open` to only print the URL, `--port N` to choose the port)
 - asking Claude to "open the shop manager"

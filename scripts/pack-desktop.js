@@ -18,6 +18,7 @@ writeFileSync(join(stage, "manifest.json"), JSON.stringify(manifest, null, 2) + 
 copyFileSync(join(root, "extension", "icon.png"), join(stage, "icon.png"));
 copyFileSync(join(root, "dist", "shophop.js"), join(stage, "server", "shophop.js"));
 copyFileSync(join(root, "dist", "page.html"), join(stage, "server", "page.html"));
+copyFileSync(join(root, "dist", "picker.html"), join(stage, "server", "picker.html"));
 
 const out = join(root, "release", "shophop.mcpb");
 execFileSync("npx", ["--yes", "@anthropic-ai/mcpb@2.1.2", "pack", stage, out], { stdio: "inherit" });

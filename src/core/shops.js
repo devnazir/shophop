@@ -36,13 +36,19 @@ const SESSIONS_TTL_MS = 30_000;
 // start one CLI process, not one each.
 let sessionsCache = null;   // { at, value } of the last successful lookup
 let sessionsPending = null; // the lookup currently running
-export function invalidateSessions() { sessionsCache = null; }
+// Bumped by every invalidation, so a lookup that started before a sign-in finished can't be shared afterwards
+// or put its (now stale) answer back in the cache.
+let generation = 0;
+export function invalidateSessions() { sessionsCache = null; sessionsPending = null; generation++; }
 function cachedSessions() {
   if (sessionsCache && Date.now() - sessionsCache.at < SESSIONS_TTL_MS) return Promise.resolve(sessionsCache.value);
-  sessionsPending ||= authList()
-    .then((value) => { if (value.ok) sessionsCache = { at: Date.now(), value }; return value; })
-    .finally(() => { sessionsPending = null; });
-  return sessionsPending;
+  if (sessionsPending) return sessionsPending;
+  const gen = generation;
+  const pending = authList()
+    .then((value) => { if (value.ok && gen === generation) sessionsCache = { at: Date.now(), value }; return value; })
+    .finally(() => { if (sessionsPending === pending) sessionsPending = null; });
+  sessionsPending = pending;
+  return pending;
 }
 
 export async function listShops() {

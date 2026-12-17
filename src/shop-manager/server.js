@@ -3,64 +3,23 @@
 // Binds to 127.0.0.1 only, and every API call needs the random session token in the URL,
 // so other websites in your browser can't drive it.
 import { createServer } from "node:http";
-import { spawn, execFile } from "node:child_process";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { listShops, loadConfig, saveConfig, normalize, invalidateSessions } from "../core/shops.js";
+import { listShops, loadConfig, saveConfig, normalize } from "../core/shops.js";
+import { directory } from "../core/directory.js";
 import { readAudit } from "../core/audit.js";
 import { listApprovals, decide } from "../core/approvals.js";
 import { UI_PORT, CONFIG_PATH, AUDIT_PATH } from "../settings.js";
-import { shopifyCommand } from "../shopify/env.js";
+import { startAuth, getAuthJob } from "../shopify/auth.js";
 
 const HTML_PATH = fileURLToPath(new URL("./page.html", import.meta.url));
 
 const STORE_RE = /^[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com$/;
 const SCOPE_RE = /^(unauthenticated_)?(read|write)_[a-z_]+$/;
 const ALIAS_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-
-const jobs = new Map(); // auth runs: id -> { lines, done, code, listeners:Set }
-
-function startAuth(store, scopes) {
-  const id = randomBytes(6).toString("hex");
-  const job = { id, store, lines: [], done: false, code: null, listeners: new Set() };
-  jobs.set(id, job);
-  const push = (type, data) => {
-    const evt = { type, data };
-    if (type === "line") job.lines.push(data);
-    for (const fn of job.listeners) fn(evt);
-  };
-  const [file, args] = shopifyCommand(["store", "auth", "-s", store, "--scopes", scopes.join(","), "--no-color"]);
-  const child = spawn(file, args, {
-    env: { ...process.env, NO_COLOR: "1", FORCE_COLOR: "0" },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  let pressedEnter = false;
-  const onData = (buf) => {
-    for (const raw of buf.toString().split(/\r?\n/)) {
-      const line = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trimEnd();
-      if (!line.trim()) continue;
-      push("line", line);
-      // If the CLI waits for a key press before opening the browser, press it for the user.
-      if (!pressedEnter && /press (any key|enter)/i.test(line)) {
-        pressedEnter = true;
-        child.stdin.write("\n");
-      }
-    }
-  };
-  child.stdout.on("data", onData);
-  child.stderr.on("data", onData);
-  child.on("error", (e) => push("line", `Failed to start Shopify CLI: ${e.message}`));
-  child.on("close", (code) => {
-    invalidateSessions();
-    job.done = true;
-    job.code = code;
-    push("done", { code });
-  });
-  job.kill = () => child.kill();
-  setTimeout(() => { if (!job.done) child.kill(); }, 10 * 60_000); // give up after 10 min
-  return job;
-}
 
 async function body(req) {
   let s = "";
@@ -91,6 +50,11 @@ export async function startShopManager({ port = UI_PORT } = {}) {
       // GET /api/shops
       if (url.pathname === "/api/shops" && req.method === "GET") {
         return send(res, 200, { configFile: CONFIG_PATH, ...(await listShops()) });
+      }
+
+      // GET /api/directory[?refresh=1]  → every store in the user's Shopify organizations, merged with shophop's settings
+      if (url.pathname === "/api/directory" && req.method === "GET") {
+        return send(res, 200, await directory({ refresh: url.searchParams.get("refresh") === "1" }));
       }
 
       // GET /api/approvals  → copy-into-production requests;  POST /api/approvals {id, action, confirm}
@@ -157,14 +121,14 @@ export async function startShopManager({ port = UI_PORT } = {}) {
         const scopes = [...new Set((b.scopes || []).map((s) => String(s).trim()).filter(Boolean))];
         if (!STORE_RE.test(store)) return send(res, 400, { error: "Store must look like name.myshopify.com" });
         if (!scopes.length || !scopes.every((s) => SCOPE_RE.test(s))) return send(res, 400, { error: "Pick at least one valid scope" });
-        const job = startAuth(store, scopes);
+        const job = startAuth(store, scopes, { purpose: "shop-manager" });
         return send(res, 200, { id: job.id });
       }
 
       // GET /api/auth/<id>/events  (Server-Sent Events)
       const m = url.pathname.match(/^\/api\/auth\/([a-f0-9]+)\/events$/);
       if (m && req.method === "GET") {
-        const job = jobs.get(m[1]);
+        const job = getAuthJob(m[1]);
         if (!job) return send(res, 404, { error: "no such job" });
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         const write = (evt) => res.write(`data: ${JSON.stringify(evt)}\n\n`);
@@ -177,7 +141,7 @@ export async function startShopManager({ port = UI_PORT } = {}) {
 
       // POST /api/auth/<id>/cancel
       const c = url.pathname.match(/^\/api\/auth\/([a-f0-9]+)\/cancel$/);
-      if (c && req.method === "POST") { jobs.get(c[1])?.kill?.(); return send(res, 200, { ok: true }); }
+      if (c && req.method === "POST") { getAuthJob(c[1])?.kill?.(); return send(res, 200, { ok: true }); }
 
       send(res, 404, { error: "not found" });
     } catch (e) {
@@ -190,8 +154,33 @@ export async function startShopManager({ port = UI_PORT } = {}) {
   return { url, server };
 }
 
-export function openInBrowser(url) {
-  // Windows: the standard URL handler, started directly (no cmd.exe, so the link isn't re-parsed).
-  if (process.platform === "win32") return execFile("rundll32", ["url.dll,FileProtocolHandler", url], () => {});
-  execFile(process.platform === "darwin" ? "open" : "xdg-open", [url], () => {});
+// Ways to open a link in the user's browser, best first. Each is started directly, never through a shell,
+// so the link isn't re-parsed.
+function browserCommands(url) {
+  // Windows: the standard URL handler.
+  if (process.platform === "win32") return [["rundll32", ["url.dll,FileProtocolHandler", url]]];
+  if (process.platform === "darwin") return [["open", [url]]];
+  const linux = [["xdg-open", [url]], ["gio", ["open", url]], ["sensible-browser", [url]]];
+  // WSL (Ubuntu on Windows) usually has no Linux browser and no xdg-open: hand the link to Windows. Windows can
+  // reach the Shop Manager on 127.0.0.1 because WSL forwards localhost.
+  if (isWsl()) return [["wslview", [url]], ["rundll32.exe", ["url.dll,FileProtocolHandler", url]], ...linux];
+  return linux;
+}
+
+let wsl;
+export function isWsl() {
+  if (wsl === undefined) {
+    try { wsl = process.platform === "linux" && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(readFileSync("/proc/version", "utf8"))); }
+    catch { wsl = false; }
+  }
+  return wsl;
+}
+
+/** Open a link in the user's browser. Resolves true if a browser opener ran successfully. */
+export async function openInBrowser(url) {
+  for (const [file, args] of browserCommands(url)) {
+    const ok = await new Promise((resolve) => execFile(file, args, { timeout: 15_000 }, (err) => resolve(!err)));
+    if (ok) return true;
+  }
+  return false;
 }
