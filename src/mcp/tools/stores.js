@@ -5,6 +5,15 @@ import { text } from "../respond.js";
 
 let shopManager = null; // started on first use, then reused
 
+/** Start the Shop Manager once per server and return { url, openInBrowser }. The URL holds its secret token. */
+export async function ensureShopManager() {
+  if (!shopManager) {
+    const { startShopManager, openInBrowser } = await import("../../shop-manager/server.js");
+    shopManager = { ...(await startShopManager()), openInBrowser };
+  }
+  return shopManager;
+}
+
 export function registerStoreTools(server) {
   server.registerTool(
     "list_shops",
@@ -34,11 +43,14 @@ export function registerStoreTools(server) {
       annotations: { readOnlyHint: true },
     },
     async () => {
-      if (!shopManager) {
-        const { startShopManager, openInBrowser } = await import("../../shop-manager/server.js");
-        shopManager = { ...(await startShopManager()), openInBrowser };
+      const manager = await ensureShopManager();
+      // The link holds the Shop Manager's secret token, so it is never given to Claude, even when opening fails.
+      if (!(await manager.openInBrowser(manager.url))) {
+        return text({
+          opened: false,
+          note: "Couldn't open a browser on this computer. Tell the user to run `shophop ui` in a terminal: it prints the Shop Manager link to open. Don't try to find the link yourself.",
+        });
       }
-      shopManager.openInBrowser(shopManager.url);
       return text({ opened: true, note: "The Shop Manager is open in the user's browser. Call list_shops after they finish." });
     },
   );

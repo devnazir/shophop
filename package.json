@@ -1,6 +1,6 @@
 {
   "name": "shophop",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "MCP server for Claude Code: work with several Shopify stores at once via the Shopify CLI's stored store auth",
   "type": "module",
   "bin": {
@@ -10,7 +10,7 @@
     "start": "node bin/shophop.js",
     "ui": "node bin/shophop.js ui",
     "test": "node --test test/*.test.js",
-    "build": "esbuild bin/shophop.js --bundle --platform=node --format=esm --target=node20 --outfile=dist/shophop.js --banner:js=\"import { createRequire } from \\\"node:module\\\"; const require = createRequire(import.meta.url);\" && cp src/shop-manager/page.html dist/page.html",
+    "build": "esbuild bin/shophop.js --bundle --platform=node --format=esm --target=node20 --outfile=dist/shophop.js --banner:js=\"import { createRequire } from \\\"node:module\\\"; const require = createRequire(import.meta.url);\" && cp src/shop-manager/page.html dist/page.html && cp src/picker/picker.html dist/picker.html",
     "bench": "node scripts/bench.js",
     "pack:desktop": "npm run build && node scripts/pack-desktop.js"
   },

@@ -1,0 +1,424 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopify stores</title>
+<style>
+  /* Host theme variables (MCP Apps) win; the values after the comma are fallbacks. */
+  :root {
+    color-scheme: light dark;
+    --bg: var(--color-background-primary, #ffffff);
+    --sunken: var(--color-background-secondary, #f4f4f1);
+    --text: var(--color-text-primary, #1c1c1a);
+    --muted: var(--color-text-secondary, #6b6b65);
+    --line: var(--color-border-primary, #e3e2dc);
+    --accent: #1f6f4a; --accent-text: #fff; --accent-soft: #e6f2ec;
+    --warn: var(--color-text-warning, #9a4a00); --warn-bg: var(--color-background-warning, #fff1e2);
+    --danger: var(--color-text-danger, #b3261e); --danger-bg: var(--color-background-danger, #fdecea);
+    --focus: var(--color-ring-primary, #2f6fdf);
+    --radius: var(--border-radius-md, 8px);
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif);
+    --mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  }
+  :root[data-theme="dark"] {
+    --bg: var(--color-background-primary, #1c1c1a); --sunken: var(--color-background-secondary, #262624);
+    --text: var(--color-text-primary, #ececea); --muted: var(--color-text-secondary, #9c9c95); --line: var(--color-border-primary, #34342f);
+    --accent: #4fb784; --accent-text: #0c1a12; --accent-soft: #1b2e24;
+    --warn: var(--color-text-warning, #f0a560); --warn-bg: var(--color-background-warning, #2d2116);
+    --danger: var(--color-text-danger, #f2817a); --danger-bg: var(--color-background-danger, #351b19);
+    --focus: var(--color-ring-primary, #7aa7ff);
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: transparent; color: var(--text); font: 14px/1.45 var(--font); }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .wrap { padding: 12px; }
+  .top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+  .top h1 { font-size: 15px; margin: 0; flex: 0 1 auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top h1 small { font-weight: 400; color: var(--muted); margin-left: 6px; }
+  input[type=search], input[type=text] { background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; min-width: 0; }
+  input[type=search] { flex: 1 1 200px; }
+  .filters { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 8px; }
+  .chipbtn { border: 1px solid var(--line); background: var(--bg); border-radius: 999px; padding: 2px 10px; font-size: 12.5px; cursor: pointer; }
+  .chipbtn[aria-pressed=true] { background: var(--text); color: var(--bg); border-color: var(--text); }
+  .btn { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); padding: 5px 12px; cursor: pointer; font-weight: 500; white-space: nowrap; }
+  .btn:hover { border-color: var(--muted); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+  .btn.danger { color: var(--danger); }
+  .btn.ghost { border-color: transparent; background: transparent; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .btn.sm { padding: 3px 9px; font-size: 12.5px; }
+  .list { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .row { padding: 9px 12px; border-top: 1px solid var(--line); background: var(--bg); }
+  .row:first-child { border-top: 0; }
+  .row-main { display: flex; gap: 10px; align-items: center; }
+  .who { flex: 1; min-width: 0; }
+  .who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who .dom { color: var(--muted); font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+  .badges { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+  .badge { border-radius: 999px; padding: 1px 8px; font-size: 11.5px; font-weight: 600; background: var(--sunken); color: var(--muted); white-space: nowrap; }
+  .badge.read { background: var(--accent-soft); color: var(--accent); }
+  .badge.write { background: var(--warn-bg); color: var(--warn); }
+  .badge.live { background: var(--danger-bg); color: var(--danger); }
+  .actions { display: flex; gap: 6px; }
+  .note { color: var(--muted); font-size: 12.5px; margin-top: 4px; }
+  .panel { margin-top: 8px; padding: 10px; border-radius: var(--radius); background: var(--sunken); }
+  .areas { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 4px 12px; margin: 6px 0 8px; }
+  .areas label, .confirm { display: flex; gap: 6px; align-items: flex-start; font-size: 13px; cursor: pointer; }
+  .callout { border-radius: var(--radius); padding: 8px 10px; font-size: 13px; margin: 8px 0; }
+  .callout.warn { background: var(--warn-bg); color: var(--warn); }
+  .callout.danger { background: var(--danger-bg); color: var(--danger); }
+  .callout.ok { background: var(--accent-soft); color: var(--accent); }
+  .wait { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 13px; }
+  .spin { width: 12px; height: 12px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .foot { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 8px; flex-wrap: wrap; }
+  .empty { padding: 20px; text-align: center; color: var(--muted); }
+  .manual { display: flex; gap: 6px; margin-top: 8px; }
+  .manual input { flex: 1; }
+  a { color: var(--focus); }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <div class="top">
+    <h1>Shopify stores<small id="org"></small></h1>
+    <label class="sr" for="q">Search stores</label>
+    <input type="search" id="q" placeholder="Search by name or domain" autocomplete="off" spellcheck="false">
+    <button class="btn sm ghost" id="refresh" title="Reload the store list from the Shopify CLI">Refresh</button>
+    <button class="btn sm" id="manager" title="Open the Shop Manager in your browser: aliases, production, deletes, approvals and activity">Shop Manager ↗</button>
+  </div>
+  <div class="filters" id="filters" role="group" aria-label="Filter by status"></div>
+  <div id="banner"></div>
+  <div class="list" id="list" aria-live="polite"><div class="empty">Loading stores from the Shopify CLI…</div></div>
+  <div class="foot"><span id="count"></span><span>Connect is read-only. Write access is a separate step per store.</span></div>
+</div>
+<script>
+"use strict";
+// ---- MCP Apps bridge: JSON-RPC 2.0 over postMessage with the host ----
+const PROTOCOL = "2026-01-26";
+let nextId = 1;
+const pending = new Map();
+const send = (msg) => window.parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
+function request(method, params, timeoutMs = 120000) {
+  const id = nextId++;
+  send({ id, method, params });
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} timed out`)); }, timeoutMs);
+    pending.set(id, { resolve: (v) => { clearTimeout(timer); resolve(v); }, reject: (e) => { clearTimeout(timer); reject(e); } });
+  });
+}
+const notify = (method, params = {}) => send({ method, params });
+
+window.addEventListener("message", (e) => {
+  if (e.source !== window.parent) return;
+  const m = e.data;
+  if (!m || m.jsonrpc !== "2.0") return;
+  if (m.id != null && !m.method) {
+    const p = pending.get(m.id);
+    if (!p) return;
+    pending.delete(m.id);
+    return m.error ? p.reject(new Error(m.error.message || "Host error")) : p.resolve(m.result);
+  }
+  switch (m.method) {
+    case "ui/notifications/tool-input":
+      if (typeof m.params?.arguments?.search === "string" && m.params.arguments.search !== state.search) { state.search = m.params.arguments.search; $("q").value = state.search; render(); }
+      break;
+    case "ui/notifications/tool-result":
+      if (m.params?.structuredContent?.stores) { state.data = m.params.structuredContent; render(); }
+      break;
+    case "ui/notifications/host-context-changed": applyContext(m.params); break;
+    case "ui/resource-teardown": send({ id: m.id, result: {} }); break;
+    case "ping": send({ id: m.id, result: {} }); break;
+    default: if (m.id != null) send({ id: m.id, result: {} });
+  }
+});
+
+function applyContext(ctx = {}) {
+  if (ctx.theme) document.documentElement.dataset.theme = ctx.theme;
+  const vars = ctx.styles?.variables || {};
+  for (const [k, v] of Object.entries(vars)) if (v) document.documentElement.style.setProperty(k, v);
+}
+
+async function callTool(name, args = {}) {
+  const r = await request("tools/call", { name, arguments: args });
+  const textOut = (r?.content || []).map((c) => c.text).filter(Boolean).join("\n");
+  if (r?.isError) {
+    let msg = textOut;
+    try { const j = JSON.parse(textOut); msg = j.error || j.message || textOut; } catch {}
+    const err = new Error(msg || `${name} failed`);
+    err.fromServer = true;
+    try { Object.assign(err, JSON.parse(textOut)); } catch {}
+    throw err;
+  }
+  let json = r?.structuredContent;
+  if (!json) { try { json = JSON.parse(textOut); } catch { json = { text: textOut }; } }
+  if (r?._meta && json && typeof json === "object") Object.defineProperty(json, "_meta", { value: r._meta });
+  return json;
+}
+const openLink = (url) => request("ui/open-link", { url }).catch(() => window.open(url, "_blank", "noopener"));
+// Some hosts show the picker but don't let it run shophop's tools. Then the buttons ask Claude instead,
+// with a message sent as the user. Write access is never requested this way: only the user grants it.
+const host = { tools: true, message: true };
+async function askClaude(textMsg) {
+  if (!host.message) throw new Error("no message support");
+  await request("ui/message", { role: "user", content: [{ type: "text", text: textMsg }] });
+}
+// Run a tool from the picker; if the host refuses, remember that and let the caller fall back.
+async function tryTool(name, args) {
+  if (!host.tools) return { blocked: true };
+  try { return { result: await callTool(name, args) }; }
+  catch (e) {
+    if (e.fromServer) throw e; // shophop answered: a real error, not a blocked call
+    host.tools = false;
+    render();
+    return { blocked: true, reason: e.message };
+  }
+}
+// Tell Claude what happened, without posting a chat message.
+const tellModel = (textMsg) => request("ui/update-model-context", { content: [{ type: "text", text: textMsg }] }).catch(() => {});
+
+// ---- state and rendering ----
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const state = { data: null, search: "", filter: "all", open: null, jobs: {}, flash: {}, errors: {}, limit: 60, ticked: {}, liveOk: {} };
+const FILTERS = [["all", "All"], ["connected", "Connected"], ["not_connected", "Not connected"], ["production", "Live"], ["dev", "Development"]];
+const ACCESS = { write: ["write", "Write enabled"], read: ["read", "Read only"], not_connected: ["", "Not connected"], removed: ["", "Removed"] };
+const TYPE = { production: "Live", dev: "Development", collaborator: "Collaborator", "client-transfer": "Client transfer" };
+
+function matches(s) {
+  const q = state.search.trim().toLowerCase();
+  if (q && ![s.name, s.store, s.alias, s.primaryDomain, s.type].some((v) => v && v.toLowerCase().includes(q))) return false;
+  switch (state.filter) {
+    case "connected": return s.access === "read" || s.access === "write";
+    case "not_connected": return s.access === "not_connected" || s.access === "removed";
+    case "production": return s.live;
+    case "dev": return s.type === "dev";
+    default: return true;
+  }
+}
+
+function render() {
+  const d = state.data;
+  $("filters").innerHTML = FILTERS.map(([k, l]) => `<button class="chipbtn" data-filter="${k}" aria-pressed="${state.filter === k}">${l}</button>`).join("");
+  if (!d) return;
+  $("org").textContent = d.organizations?.length ? `· ${d.organizations.map((o) => o.name).join(", ")}` : "";
+
+  let banner = "";
+  if (d.cliError) {
+    banner += `<div class="callout warn"><b>Couldn't load your organization's stores.</b> ${esc(d.fallback)}<br><span class="small">${esc(d.cliError)}</span>
+      <div class="manual"><input type="text" id="manual" placeholder="store-name.myshopify.com" spellcheck="false" aria-label="Store domain"><button class="btn primary sm" data-act="manual">Connect read-only</button></div></div>`;
+  }
+  for (const w of d.warnings || []) banner += `<div class="callout warn">${esc(w)}</div>`;
+  if (state.notice) banner += `<div class="callout ok">${esc(state.notice)}</div>`;
+  $("banner").innerHTML = banner;
+
+  const rows = d.stores.filter(matches);
+  $("count").textContent = `${rows.length} of ${d.stores.length} stores · ${d.stores.filter((s) => s.access === "read" || s.access === "write").length} connected`;
+  if (!rows.length) { $("list").innerHTML = `<div class="empty">${d.stores.length ? "No stores match." : "No stores found."}</div>`; return; }
+  const shown = rows.slice(0, state.limit);
+  $("list").innerHTML = shown.map(rowHtml).join("") +
+    (rows.length > shown.length ? `<div class="row" style="text-align:center"><button class="btn sm ghost" data-act="more">Show ${Math.min(60, rows.length - shown.length)} more of ${rows.length - shown.length}</button></div>` : "");
+}
+
+function rowHtml(s) {
+  const [cls, label] = ACCESS[s.access] || ["", s.access];
+  const job = state.jobs[s.store];
+  const badges = [
+    s.type ? `<span class="badge ${s.live ? "live" : ""}">${esc(TYPE[s.type] || s.type)}</span>` : (s.live ? `<span class="badge live">Live</span>` : ""),
+    `<span class="badge ${cls}">${label}</span>`,
+  ].join("");
+  let actions = "";
+  if (!job) {
+    if (s.access === "not_connected" || s.access === "removed") actions = `<button class="btn primary sm" data-act="connect" data-store="${esc(s.store)}">Connect</button>`;
+    else if (s.access === "read") actions = `<button class="btn sm" data-act="toggle" data-store="${esc(s.store)}" aria-expanded="${state.open === s.store}">Grant write…</button>`;
+    else if (s.access === "write") actions = `<button class="btn sm" data-act="toggle" data-store="${esc(s.store)}" aria-expanded="${state.open === s.store}">Change…</button><button class="btn sm danger" data-act="readonly" data-store="${esc(s.store)}">Make read-only</button>`;
+  }
+  let below = "";
+  if (s.note) below += `<div class="note">${esc(s.note)}</div>`;
+  if (s.tokenNote) below += `<div class="note">${esc(s.tokenNote)}</div>`;
+  if (s.access !== "not_connected" && s.alias) below += `<div class="note">Ask Claude about <b>${esc(s.alias)}</b>${s.user ? ` · signed in as ${esc(s.user)}` : ""}</div>`;
+  if (job) below += waitHtml(s, job);
+  if (state.flash[s.store]) below += `<div class="callout ok">${esc(state.flash[s.store])}</div>`;
+  if (state.errors[s.store]) below += `<div class="callout danger">${esc(state.errors[s.store])}</div>`;
+  if (state.open === s.store && !job) below += grantHtml(s);
+  return `<div class="row"><div class="row-main"><div class="who"><b>${esc(s.name)}</b><span class="dom">${esc(s.store)}${s.primaryDomain ? ` · ${esc(s.primaryDomain)}` : ""}</span></div><div class="badges">${badges}</div><div class="actions">${actions}</div></div>${below}</div>`;
+}
+
+function waitHtml(s, job) {
+  const what = job.purpose === "write" ? "write access" : "read-only access";
+  return `<div class="panel wait"><span class="spin" aria-hidden="true"></span><span>Approve ${what} on Shopify's page in your browser.</span>
+    ${job.approvalUrl ? `<button class="btn sm" data-act="open" data-store="${esc(s.store)}">Open Shopify page</button>` : ""}</div>`;
+}
+
+function grantHtml(s) {
+  if (!host.tools) {
+    return `<div class="panel"><b>Grant write access in the Shop Manager</b>
+      <div class="note" style="margin-bottom:8px">This app doesn't let the picker change access itself, and Claude can't grant write access for you. Open the Shop Manager, edit ${esc(s.name)}, choose <b>Read &amp; edit</b>, tick what Claude may change, and approve on Shopify's page.</div>
+      <div class="actions"><button class="btn primary sm" data-act="manager" data-store="${esc(s.store)}">Open the Shop Manager</button><button class="btn sm ghost" data-act="toggle" data-store="${esc(s.store)}">Cancel</button></div></div>`;
+  }
+  const current = new Set((s.scopes || []).filter((x) => x.startsWith("write_")).map((x) => x.slice(6)));
+  const ticked = state.ticked[s.store] ||= new Set(s.access === "write" ? current : ["products"]);
+  const areas = state.data.writeAreas.map((a) => `<label><input type="checkbox" data-area="${esc(a.key)}" data-store="${esc(s.store)}" ${ticked.has(a.key) ? "checked" : ""}> ${esc(a.label)}</label>`).join("");
+  const live = s.live ? `<div class="callout danger"><b>${esc(s.name)} is a live store.</b> Write access lets Claude change real data for customers.
+      <label class="confirm" style="margin-top:6px"><input type="checkbox" data-live="${esc(s.store)}" ${state.liveOk[s.store] ? "checked" : ""}> I understand, allow writes on this live store</label></div>` : "";
+  const blocked = !ticked.size || (s.live && !state.liveOk[s.store]);
+  return `<div class="panel"><b>What may Claude change on ${esc(s.name)}?</b>
+    <div class="areas">${areas}</div>${live}
+    <div class="note" style="margin-bottom:8px">Shopify's page opens in your browser to approve these scopes. Every change is still shown to you first and logged. Deletes, refunds and archiving stay off; allow them in the Shop Manager.</div>
+    <div class="actions"><button class="btn primary sm" data-act="grant" data-store="${esc(s.store)}" ${blocked ? "disabled" : ""}>Request write access</button><button class="btn sm ghost" data-act="toggle" data-store="${esc(s.store)}">Cancel</button></div></div>`;
+}
+
+// ---- actions ----
+const find = (store) => state.data?.stores.find((s) => s.store === store);
+
+async function load(refresh = false) {
+  try {
+    const r = await tryTool("picker_stores", { refresh });
+    if (r.result) state.data = r.result;
+    else if (refresh) return ask("Refresh the Shopify store picker (pick_store with refresh: true).", "Asked Claude to reload the list.");
+  } catch (e) {
+    if (!state.data) $("list").innerHTML = `<div class="empty">Couldn't load stores: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (state.data) render();
+  else $("list").innerHTML = `<div class="empty">Waiting for the store list…</div>`;
+}
+
+// Fallback for hosts that block the picker's own tool calls: ask Claude, or say what to ask.
+async function ask(msg, done, store) {
+  try { await askClaude(msg); if (store) state.flash[store] = done; else state.notice = done; }
+  catch { const t = `Ask Claude: “${msg}”`; if (store) state.errors[store] = t; else state.notice = t; }
+  render();
+}
+
+async function connect(store) {
+  clearMsgs(store);
+  try {
+    const r = await tryTool("connect_store", { store });
+    if (r.blocked) return ask(`Connect ${store} read-only (connect_store).`, "Asked Claude to connect it. Approve read-only access on Shopify's page when it opens.", store);
+    const job = r.result;
+    if (job.access === "read" || job.access === "write") { await load(); return; }
+    track(store, job);
+  } catch (e) { state.errors[store] = e.message; render(); }
+}
+
+async function grant(store) {
+  const s = find(store);
+  clearMsgs(store);
+  try {
+    const r = await tryTool("grant_store_write", { store, areas: [...state.ticked[store]], confirmLive: !!state.liveOk[store] });
+    if (r.blocked) return render(); // the panel now explains the Shop Manager route
+    state.open = null;
+    track(store, r.result);
+  } catch (e) { state.errors[store] = e.message; render(); }
+}
+
+async function makeReadOnly(store) {
+  clearMsgs(store);
+  try {
+    const r = await tryTool("make_store_read_only", { store });
+    if (r.blocked) return ask(`Make ${store} read-only in shophop (make_store_read_only).`, "Asked Claude to turn write access off.", store);
+    state.flash[store] = "Write access is off. Claude can only read this store now.";
+    tellModel(`The user turned off write access for ${store} in the store picker. It is read only now.`);
+    await load();
+  } catch (e) { state.errors[store] = e.message; render(); }
+}
+
+function track(store, job) {
+  state.jobs[store] = job;
+  render();
+  if (job.approvalUrl) openLink(job.approvalUrl); // in case the CLI couldn't open the browser itself
+  const poll = async () => {
+    let st;
+    try { st = await callTool("connect_status", { jobId: job.jobId, waitSeconds: 20 }); }
+    catch (e) { delete state.jobs[store]; state.errors[store] = e.message; return render(); }
+    if (st.state === "waiting_for_approval") { if (st.approvalUrl) state.jobs[store].approvalUrl = st.approvalUrl; render(); return setTimeout(poll, 500); }
+    delete state.jobs[store];
+    if (st.state === "approved") {
+      const shop = st.shop ? `"${st.shop}"` : store;
+      state.flash[store] = job.purpose === "write" ? "Write access granted for the ticked areas." : `Connected read-only. Ask Claude about ${shop}.`;
+      tellModel(job.purpose === "write"
+        ? `The user granted write access to ${store} (shop ${shop}) in the store picker. Writes still go through shop_mutation and need the user's OK per change.`
+        : `The user connected ${store} read-only in the store picker. Use shop ${shop}.`);
+    } else {
+      state.errors[store] = st.error || "Sign-in didn't finish, so nothing changed.";
+    }
+    await load();
+  };
+  poll();
+}
+
+// The Shop Manager link holds a secret token, so the picker gets it privately and hands it to the host to open.
+// Where the host blocks the picker's tool calls, Claude opens it with open_shop_manager instead.
+async function openManager(store) {
+  try {
+    const r = await tryTool("picker_shop_manager", {});
+    const url = r.result?._meta?.["shophop/shopManagerUrl"];
+    if (url) {
+      await openLink(url);
+      if (store) state.flash[store] = "The Shop Manager is opening in your browser."; else state.notice = "The Shop Manager is opening in your browser.";
+      return render();
+    }
+  } catch {}
+  return ask("Open the shophop Shop Manager (open_shop_manager).", "Asked Claude to open the Shop Manager in your browser.", store);
+}
+
+function clearMsgs(store) { delete state.flash[store]; delete state.errors[store]; }
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.filter) { state.filter = b.dataset.filter; state.limit = 60; return render(); }
+  const store = b.dataset.store;
+  switch (b.dataset.act) {
+    case "connect": b.disabled = true; return connect(store);
+    case "toggle": state.open = state.open === store ? null : store; return render();
+    case "grant": b.disabled = true; return grant(store);
+    case "readonly": b.disabled = true; return makeReadOnly(store);
+    case "open": return state.jobs[store]?.approvalUrl && openLink(state.jobs[store].approvalUrl);
+    case "more": state.limit += 60; return render();
+    case "manager": return openManager(store);
+    case "manual": {
+      const v = $("manual").value.trim().toLowerCase();
+      if (!v) return;
+      const domain = v.includes(".") ? v : `${v}.myshopify.com`;
+      if (!find(domain)) state.data.stores.unshift({ store: domain, name: domain.split(".")[0], access: "not_connected", live: false });
+      return connect(domain);
+    }
+  }
+});
+document.addEventListener("change", (e) => {
+  const i = e.target;
+  if (i.dataset.area) { const set = state.ticked[i.dataset.store]; i.checked ? set.add(i.dataset.area) : set.delete(i.dataset.area); render(); }
+  if (i.dataset.live) { state.liveOk[i.dataset.live] = i.checked; render(); }
+});
+let searchTimer;
+$("q").addEventListener("input", (e) => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { state.search = e.target.value; state.limit = 60; render(); }, 120); });
+$("manager").onclick = () => openManager();
+$("refresh").onclick = () => { $("list").innerHTML = `<div class="empty">Reloading from the Shopify CLI…</div>`; load(true); };
+
+// Report our height so the host can size the frame.
+new ResizeObserver(() => notify("ui/notifications/size-changed", { height: Math.ceil(document.documentElement.getBoundingClientRect().height) })).observe(document.body);
+
+(async () => {
+  render();
+  try {
+    const init = await request("ui/initialize", { protocolVersion: PROTOCOL, appInfo: { name: "shophop-store-picker", version: "0.6.0" }, appCapabilities: {} }, 10000);
+    applyContext(init?.hostContext);
+    const caps = init?.hostCapabilities;
+    if (caps) { host.tools = !!caps.serverTools; host.message = !!caps.message; }
+    notify("ui/notifications/initialized");
+  } catch {
+    // Not inside an MCP Apps host; nothing will answer tools/call either.
+    $("list").innerHTML = `<div class="empty">This picker runs inside Claude. Ask Claude to “pick a Shopify store”.</div>`;
+    return;
+  }
+  if (host.tools) load();
+  if (!state.data) setTimeout(() => { if (!state.data) $("list").innerHTML = `<div class="empty">The store list didn't arrive. Ask Claude to “pick a Shopify store” again.</div>`; }, 20000);
+})();
+</script>
+</body>
+</html>

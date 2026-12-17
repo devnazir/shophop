@@ -334,6 +334,18 @@ async function authList() {
   if (!res.ok) return res;
   return { ok: true, data: res.data?.sessions ?? [] };
 }
+async function organizationList() {
+  const res = parseOutput(await run(["organization", "list", "--json", "--no-input"], { timeoutMs: 6e4 }));
+  if (!res.ok) return res;
+  return { ok: true, data: res.data?.organizations ?? [] };
+}
+async function storeList(organizationId, { type } = {}) {
+  const args2 = ["store", "list", "--organization-id", String(organizationId), "--json", "--no-input"];
+  if (type) args2.push("--type", type);
+  const res = parseOutput(await run(args2, { timeoutMs: 9e4 }));
+  if (!res.ok) return res;
+  return { ok: true, data: res.data?.stores ?? [], truncated: res.data?.truncated === true, notice: res.data?.notice };
+}
 async function execute(store, query, { variables, version: version2 = API_VERSION, allowMutations = false } = {}) {
   const hasVars = variables && Object.keys(variables).length > 0;
   const files = { "op.graphql": query, ...hasVars && { "variables.json": JSON.stringify(variables) } };
@@ -403,16 +415,21 @@ async function saveConfig(shops) {
 }
 function invalidateSessions() {
   sessionsCache = null;
+  sessionsPending = null;
+  generation++;
 }
 function cachedSessions() {
   if (sessionsCache && Date.now() - sessionsCache.at < SESSIONS_TTL_MS) return Promise.resolve(sessionsCache.value);
-  sessionsPending ||= authList().then((value) => {
-    if (value.ok) sessionsCache = { at: Date.now(), value };
+  if (sessionsPending) return sessionsPending;
+  const gen = generation;
+  const pending = authList().then((value) => {
+    if (value.ok && gen === generation) sessionsCache = { at: Date.now(), value };
     return value;
   }).finally(() => {
-    sessionsPending = null;
+    if (sessionsPending === pending) sessionsPending = null;
   });
-  return sessionsPending;
+  sessionsPending = pending;
+  return pending;
 }
 async function listShops() {
   const config2 = await loadConfig();
@@ -462,7 +479,7 @@ async function resolveShop(ref) {
   }
   return hit;
 }
-var normalize, SESSIONS_TTL_MS, sessionsCache, sessionsPending;
+var normalize, SESSIONS_TTL_MS, sessionsCache, sessionsPending, generation;
 var init_shops = __esm({
   "src/core/shops.js"() {
     init_cli();
@@ -474,6 +491,171 @@ var init_shops = __esm({
     SESSIONS_TTL_MS = 3e4;
     sessionsCache = null;
     sessionsPending = null;
+    generation = 0;
+  }
+});
+
+// src/core/directory.js
+async function loadOrgStores() {
+  const orgs = await organizationList();
+  if (!orgs.ok) return { ok: false, error: orgs.error };
+  const active = orgs.data.filter((o) => o.status !== "LOCKED");
+  const lists = await Promise.all(active.flatMap((o) => [
+    storeList(o.id).then((r) => ({ org: o, ...r })),
+    storeList(o.id, { type: "collaborator" }).then((r) => ({ org: o, ...r, ...r.ok && { data: r.data.map((s) => ({ ...s, type: s.type ?? "collaborator" })) } }))
+  ]));
+  const failed = lists.filter((l) => !l.ok);
+  if (failed.length === lists.length && lists.length) return { ok: false, error: failed[0].error };
+  return {
+    ok: true,
+    organizations: active.map((o) => ({ id: o.id, name: o.name, shopCount: o.shopCount })),
+    stores: lists.flatMap((l) => l.ok ? l.data : []),
+    warnings: [
+      ...failed.map((l) => `Couldn't list the stores of ${l.org.name}: ${l.error?.message ?? "Shopify CLI error"}`),
+      ...lists.filter((l) => l.truncated).map((l) => `The store list of ${l.org.name} was cut short by the Shopify CLI.`),
+      ...lists.map((l) => l.notice).filter(Boolean)
+    ]
+  };
+}
+function orgStores({ refresh = false } = {}) {
+  if (!refresh && orgCache && Date.now() - orgCache.at < ORG_TTL_MS) return Promise.resolve(orgCache.value);
+  orgPending ||= loadOrgStores().then((value) => {
+    if (value.ok) orgCache = { at: Date.now(), value };
+    return value;
+  }).finally(() => {
+    orgPending = null;
+  });
+  return orgPending;
+}
+async function directory({ refresh = false, search } = {}) {
+  const [org, mine] = await Promise.all([orgStores({ refresh }), listShops()]);
+  const byStore = new Map(mine.shops.map((s) => [s.store, s]));
+  const removed = new Set(mine.removed);
+  const seen = /* @__PURE__ */ new Set();
+  const stores = [];
+  const add = (store, info) => {
+    if (seen.has(store)) return;
+    seen.add(store);
+    const shop = byStore.get(store);
+    const type = info.type ?? (shop?.production ? "production" : void 0);
+    const entry = {
+      store,
+      name: info.name || shop?.alias || store.split(".")[0],
+      ...info.primaryDomain && info.primaryDomain !== store && { primaryDomain: info.primaryDomain },
+      ...type && { type },
+      ...info.organizationName && { organization: info.organizationName },
+      ...info.plan && { plan: info.plan },
+      access: removed.has(store) ? "removed" : accessOf(shop),
+      ...shop && { alias: shop.alias, production: shop.production, allowDestructive: shop.allowDestructive },
+      ...shop?.scopes && { scopes: shop.scopes },
+      ...shop?.user && { user: shop.user }
+    };
+    entry.live = isLive(entry);
+    if (TYPE_NOTES[type]) entry.note = TYPE_NOTES[type];
+    if (entry.access === "read" && shop?.scopes?.some((s) => s.startsWith("write_"))) {
+      entry.tokenCanWrite = true;
+      entry.tokenNote = "Its Shopify sign-in still has write scopes from an earlier approval (Shopify keeps them). shophop refuses every write on it anyway.";
+    }
+    stores.push(entry);
+  };
+  if (org.ok) for (const s of org.stores) add(normalize(s.store), s);
+  for (const s of mine.shops) add(s.store, {});
+  const rank = { write: 0, read: 1, not_connected: 2, removed: 3 };
+  stores.sort((a, b) => rank[a.access] - rank[b.access] || a.name.localeCompare(b.name));
+  const q2 = search?.trim().toLowerCase();
+  const shown = q2 ? stores.filter((s) => [s.name, s.store, s.alias, s.primaryDomain, s.type].some((v) => v?.toLowerCase().includes(q2))) : stores;
+  return {
+    source: org.ok ? "cli" : "shophop",
+    organizations: org.ok ? org.organizations : [],
+    total: stores.length,
+    stores: shown,
+    warnings: [...org.ok ? org.warnings : [], ...mine.authListError ? [`Couldn't read the Shopify CLI's sign-ins: ${mine.authListError.message}`] : []],
+    ...!org.ok && {
+      cliError: org.error?.message ?? "Shopify CLI error",
+      fallback: "The organization's store list needs a recent, logged-in Shopify CLI (`shopify organization list`). Until then, connect a store by its myshopify.com domain."
+    }
+  };
+}
+async function findStore(ref) {
+  const store = normalize(ref);
+  if (!STORE_RE.test(store)) throw new Error(`"${ref}" isn't a store domain. Use name.myshopify.com.`);
+  const { stores } = await directory();
+  return stores.find((s) => s.store === store) ?? { store, name: store.split(".")[0], access: "not_connected", live: false, unlisted: true };
+}
+function writeGrantScopes(areas, currentScopes = []) {
+  const bad = areas.filter((a) => !WRITE_KEYS.has(a));
+  if (bad.length) throw new Error(`Unknown write area: ${bad.join(", ")}. Choose from ${[...WRITE_KEYS].join(", ")}.`);
+  if (!areas.length) throw new Error("Tick at least one area to write to.");
+  const reads = currentScopes.filter((s) => s.startsWith("read_"));
+  return [.../* @__PURE__ */ new Set([...READ_SCOPES, ...reads, ...areas.map((a) => `write_${a}`)])];
+}
+function uniqueAlias(cfg, store) {
+  const base = store.split(".")[0].replace(/[^a-z0-9_-]/g, "-").slice(0, 28) || "store";
+  let alias = base;
+  for (let n = 2; cfg[alias] && normalize(cfg[alias].store) !== store; n++) alias = `${base}-${n}`;
+  return alias;
+}
+function entryFor(cfg, store) {
+  for (const [a, c] of Object.entries(cfg)) if (normalize(c.store) === store && c.hidden) delete cfg[a];
+  const found2 = Object.entries(cfg).find(([, c]) => normalize(c.store) === store);
+  if (found2) return found2[1];
+  const alias = uniqueAlias(cfg, store);
+  cfg[alias] = { store };
+  return cfg[alias];
+}
+async function markConnected(store, { type } = {}) {
+  const cfg = await loadConfig();
+  const e = entryFor(cfg, store);
+  e.writable = false;
+  delete e.allowDestructive;
+  if (type === "production") e.production = true;
+  await saveConfig(cfg);
+}
+async function markWritable(store, { type } = {}) {
+  const cfg = await loadConfig();
+  const e = entryFor(cfg, store);
+  e.writable = true;
+  if (type === "production") e.production = true;
+  await saveConfig(cfg);
+}
+async function markReadOnly(store) {
+  const cfg = await loadConfig();
+  const found2 = Object.values(cfg).find((c) => normalize(c.store) === store && !c.hidden);
+  if (!found2) return false;
+  found2.writable = false;
+  delete found2.allowDestructive;
+  await saveConfig(cfg);
+  return true;
+}
+var READ_SCOPES, WRITE_AREAS, WRITE_KEYS, STORE_RE, TYPE_NOTES, isLive, ORG_TTL_MS, orgCache, orgPending, accessOf;
+var init_directory = __esm({
+  "src/core/directory.js"() {
+    init_cli();
+    init_shops();
+    READ_SCOPES = ["read_products", "read_orders", "read_customers", "read_content", "read_themes"];
+    WRITE_AREAS = [
+      ["products", "Products & collections"],
+      ["inventory", "Inventory"],
+      ["customers", "Customers"],
+      ["orders", "Orders"],
+      ["discounts", "Discounts"],
+      ["content", "Online store content"],
+      ["themes", "Themes"],
+      ["metaobjects", "Metaobjects"],
+      ["files", "Files"]
+    ];
+    WRITE_KEYS = new Set(WRITE_AREAS.map(([k]) => k));
+    STORE_RE = /^[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com$/;
+    TYPE_NOTES = {
+      production: "Live store.",
+      collaborator: "Collaborator access: you can only do what the merchant allowed, and signing in may need their approval.",
+      "client-transfer": "Client transfer store: access may end once it is handed over to the merchant."
+    };
+    isLive = (entry) => entry.type === "production" || entry.type === "collaborator" || entry.production === true;
+    ORG_TTL_MS = 5 * 6e4;
+    orgCache = null;
+    orgPending = null;
+    accessOf = (shop) => !shop || !shop.authed ? "not_connected" : shop.writable ? "write" : "read";
   }
 });
 
@@ -849,20 +1031,12 @@ var init_approvals = __esm({
   }
 });
 
-// src/shop-manager/server.js
-var server_exports = {};
-__export(server_exports, {
-  openInBrowser: () => openInBrowser,
-  startShopManager: () => startShopManager
-});
-import { createServer } from "node:http";
-import { spawn, execFile as execFile3 } from "node:child_process";
+// src/shopify/auth.js
+import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { readFile as readFile4 } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-function startAuth(store, scopes) {
+function startAuth(store, scopes, { purpose = "connect", onDone } = {}) {
   const id = randomBytes(6).toString("hex");
-  const job = { id, store, lines: [], done: false, code: null, listeners: /* @__PURE__ */ new Set() };
+  const job = { id, store, scopes, purpose, lines: [], done: false, code: null, approvalUrl: null, startedAt: Date.now(), listeners: /* @__PURE__ */ new Set() };
   jobs.set(id, job);
   const push = (type, data) => {
     const evt = { type, data };
@@ -877,10 +1051,11 @@ function startAuth(store, scopes) {
   let pressedEnter = false;
   const onData = (buf) => {
     for (const raw of buf.toString().split(/\r?\n/)) {
-      const line = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trimEnd();
-      if (!line.trim()) continue;
-      push("line", line);
-      if (!pressedEnter && /press (any key|enter)/i.test(line)) {
+      const line2 = raw.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").trimEnd();
+      if (!line2.trim()) continue;
+      job.approvalUrl ||= line2.match(/https:\/\/[^\s"'<>]+/)?.[0] ?? null;
+      push("line", line2);
+      if (!pressedEnter && /press (any key|enter)/i.test(line2)) {
         pressedEnter = true;
         child.stdin.write("\n");
       }
@@ -889,18 +1064,79 @@ function startAuth(store, scopes) {
   child.stdout.on("data", onData);
   child.stderr.on("data", onData);
   child.on("error", (e) => push("line", `Failed to start Shopify CLI: ${e.message}`));
-  child.on("close", (code) => {
+  child.on("close", async (code) => {
     invalidateSessions();
-    job.done = true;
     job.code = code;
+    try {
+      await onDone?.(job);
+    } catch (e) {
+      job.error = e.message;
+      push("line", `shophop: ${e.message}`);
+    }
+    job.done = true;
+    job.finishedAt = Date.now();
     push("done", { code });
+    setTimeout(() => jobs.delete(id), KEEP_FINISHED_MS).unref();
   });
   job.kill = () => child.kill();
   setTimeout(() => {
     if (!job.done) child.kill();
-  }, 10 * 6e4);
+  }, JOB_TIMEOUT_MS).unref();
   return job;
 }
+function waitForApprovalUrl(job, ms = 8e3) {
+  if (job.done || job.approvalUrl) return Promise.resolve();
+  return new Promise((resolve4) => {
+    const listener = () => {
+      if (job.done || job.approvalUrl) finish();
+    };
+    const timer = setTimeout(() => finish(), ms);
+    function finish() {
+      clearTimeout(timer);
+      job.listeners.delete(listener);
+      resolve4();
+    }
+    job.listeners.add(listener);
+  });
+}
+function jobView(job) {
+  return {
+    jobId: job.id,
+    store: job.store,
+    purpose: job.purpose,
+    scopes: job.scopes,
+    state: !job.done ? "waiting_for_approval" : job.code === 0 && !job.error ? "approved" : "failed",
+    ...job.approvalUrl && { approvalUrl: job.approvalUrl },
+    ...job.done && job.code !== 0 && { cliOutput: job.lines.slice(-8) },
+    ...job.error && { error: job.error }
+  };
+}
+var jobs, JOB_TIMEOUT_MS, KEEP_FINISHED_MS, getAuthJob, runningAuthFor;
+var init_auth = __esm({
+  "src/shopify/auth.js"() {
+    init_shops();
+    init_env();
+    jobs = /* @__PURE__ */ new Map();
+    JOB_TIMEOUT_MS = 10 * 6e4;
+    KEEP_FINISHED_MS = 60 * 6e4;
+    getAuthJob = (id) => jobs.get(id);
+    runningAuthFor = (store) => [...jobs.values()].find((j) => j.store === store && !j.done);
+  }
+});
+
+// src/shop-manager/server.js
+var server_exports = {};
+__export(server_exports, {
+  isWsl: () => isWsl,
+  openInBrowser: () => openInBrowser,
+  startShopManager: () => startShopManager
+});
+import { createServer } from "node:http";
+import { execFile as execFile3 } from "node:child_process";
+import { randomBytes as randomBytes2 } from "node:crypto";
+import { readFile as readFile4 } from "node:fs/promises";
+import { readFileSync as readFileSync2 } from "node:fs";
+import { fileURLToPath } from "node:url";
 async function body(req) {
   let s = "";
   for await (const c of req) {
@@ -910,7 +1146,7 @@ async function body(req) {
   return s ? JSON.parse(s) : {};
 }
 async function startShopManager({ port = UI_PORT } = {}) {
-  const token = randomBytes(16).toString("hex");
+  const token = randomBytes2(16).toString("hex");
   const server = createServer(async (req, res) => {
     const url3 = new URL(req.url, "http://127.0.0.1");
     try {
@@ -931,6 +1167,9 @@ async function startShopManager({ port = UI_PORT } = {}) {
       if (url3.pathname === "/api/shops" && req.method === "GET") {
         return send(res, 200, { configFile: CONFIG_PATH, ...await listShops() });
       }
+      if (url3.pathname === "/api/directory" && req.method === "GET") {
+        return send(res, 200, await directory({ refresh: url3.searchParams.get("refresh") === "1" }));
+      }
       if (url3.pathname === "/api/approvals" && req.method === "GET") {
         return send(res, 200, { approvals: await listApprovals() });
       }
@@ -950,7 +1189,7 @@ async function startShopManager({ port = UI_PORT } = {}) {
         const b = await body(req);
         const store = normalize(b.store || "");
         const alias = String(b.alias || "").trim().toLowerCase();
-        if (!STORE_RE.test(store)) return send(res, 400, { error: "Store must look like name.myshopify.com" });
+        if (!STORE_RE2.test(store)) return send(res, 400, { error: "Store must look like name.myshopify.com" });
         if (!ALIAS_RE.test(alias)) return send(res, 400, { error: "Alias: lowercase letters, digits, - or _, max 32 chars" });
         const cfg = await loadConfig();
         const clash = Object.entries(cfg).find(([a, c2]) => a === alias && normalize(c2.store) !== store);
@@ -968,7 +1207,7 @@ async function startShopManager({ port = UI_PORT } = {}) {
       }
       if (url3.pathname === "/api/shops" && req.method === "DELETE") {
         const store = normalize(url3.searchParams.get("store") || "");
-        if (!STORE_RE.test(store)) return send(res, 400, { error: "Bad store" });
+        if (!STORE_RE2.test(store)) return send(res, 400, { error: "Bad store" });
         const cfg = await loadConfig();
         for (const [a, c2] of Object.entries(cfg)) if (normalize(c2.store) === store) delete cfg[a];
         cfg[`~removed-${store.split(".")[0]}`] = { store, hidden: true, removedAt: (/* @__PURE__ */ new Date()).toISOString() };
@@ -986,14 +1225,14 @@ async function startShopManager({ port = UI_PORT } = {}) {
         const b = await body(req);
         const store = normalize(b.store || "");
         const scopes = [...new Set((b.scopes || []).map((s) => String(s).trim()).filter(Boolean))];
-        if (!STORE_RE.test(store)) return send(res, 400, { error: "Store must look like name.myshopify.com" });
+        if (!STORE_RE2.test(store)) return send(res, 400, { error: "Store must look like name.myshopify.com" });
         if (!scopes.length || !scopes.every((s) => SCOPE_RE.test(s))) return send(res, 400, { error: "Pick at least one valid scope" });
-        const job = startAuth(store, scopes);
+        const job = startAuth(store, scopes, { purpose: "shop-manager" });
         return send(res, 200, { id: job.id });
       }
       const m = url3.pathname.match(/^\/api\/auth\/([a-f0-9]+)\/events$/);
       if (m && req.method === "GET") {
-        const job = jobs.get(m[1]);
+        const job = getAuthJob(m[1]);
         if (!job) return send(res, 404, { error: "no such job" });
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
         const write2 = (evt) => res.write(`data: ${JSON.stringify(evt)}
@@ -1010,7 +1249,7 @@ async function startShopManager({ port = UI_PORT } = {}) {
       }
       const c = url3.pathname.match(/^\/api\/auth\/([a-f0-9]+)\/cancel$/);
       if (c && req.method === "POST") {
-        jobs.get(c[1])?.kill?.();
+        getAuthJob(c[1])?.kill?.();
         return send(res, 200, { ok: true });
       }
       send(res, 404, { error: "not found" });
@@ -1022,25 +1261,43 @@ async function startShopManager({ port = UI_PORT } = {}) {
   const url2 = `http://127.0.0.1:${server.address().port}/?t=${token}`;
   return { url: url2, server };
 }
-function openInBrowser(url2) {
-  if (process.platform === "win32") return execFile3("rundll32", ["url.dll,FileProtocolHandler", url2], () => {
-  });
-  execFile3(process.platform === "darwin" ? "open" : "xdg-open", [url2], () => {
-  });
+function browserCommands(url2) {
+  if (process.platform === "win32") return [["rundll32", ["url.dll,FileProtocolHandler", url2]]];
+  if (process.platform === "darwin") return [["open", [url2]]];
+  const linux = [["xdg-open", [url2]], ["gio", ["open", url2]], ["sensible-browser", [url2]]];
+  if (isWsl()) return [["wslview", [url2]], ["rundll32.exe", ["url.dll,FileProtocolHandler", url2]], ...linux];
+  return linux;
 }
-var HTML_PATH, STORE_RE, SCOPE_RE, ALIAS_RE, jobs, send;
+function isWsl() {
+  if (wsl === void 0) {
+    try {
+      wsl = process.platform === "linux" && (!!process.env.WSL_DISTRO_NAME || /microsoft/i.test(readFileSync2("/proc/version", "utf8")));
+    } catch {
+      wsl = false;
+    }
+  }
+  return wsl;
+}
+async function openInBrowser(url2) {
+  for (const [file2, args2] of browserCommands(url2)) {
+    const ok = await new Promise((resolve4) => execFile3(file2, args2, { timeout: 15e3 }, (err) => resolve4(!err)));
+    if (ok) return true;
+  }
+  return false;
+}
+var HTML_PATH, STORE_RE2, SCOPE_RE, ALIAS_RE, send, wsl;
 var init_server = __esm({
   "src/shop-manager/server.js"() {
     init_shops();
+    init_directory();
     init_audit();
     init_approvals();
     init_settings();
-    init_env();
+    init_auth();
     HTML_PATH = fileURLToPath(new URL("./page.html", import.meta.url));
-    STORE_RE = /^[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com$/;
+    STORE_RE2 = /^[a-z0-9][a-z0-9-]{0,62}\.myshopify\.com$/;
     SCOPE_RE = /^(unauthenticated_)?(read|write)_[a-z_]+$/;
     ALIAS_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-    jobs = /* @__PURE__ */ new Map();
     send = (res, status, obj) => {
       res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify(obj));
@@ -1059,7 +1316,7 @@ async function run2(args2) {
   const { url: url2 } = await startShopManager(port !== void 0 ? { port } : {});
   console.log(`Shop Manager: ${url2}
 Ctrl+C to stop.`);
-  if (!args2.includes("--no-open")) openInBrowser(url2);
+  if (!args2.includes("--no-open") && !await openInBrowser(url2)) console.log("Couldn't open a browser. Open the link above yourself.");
 }
 var init_ui = __esm({
   "src/commands/ui.js"() {
@@ -1134,12 +1391,12 @@ async function summarize(file2, previewRows = 3) {
   const rl = createInterface({ input: createReadStream(file2, "utf8"), crlfDelay: Infinity });
   let lines = 0;
   const preview = [];
-  for await (const line of rl) {
-    if (!line) continue;
+  for await (const line2 of rl) {
+    if (!line2) continue;
     lines++;
     if (preview.length < previewRows) {
       try {
-        preview.push(JSON.parse(line));
+        preview.push(JSON.parse(line2));
       } catch {
       }
     }
@@ -1217,7 +1474,7 @@ function checkWrite(shop, mutation) {
       refused: true,
       fields,
       auditError: "store is read-only",
-      reason: `Store "${shop.alias}" (${shop.store}) is read-only. Nothing was sent. The user can allow writes for this store in the Shop Manager (open_shop_manager). Do not try to change the config any other way.`
+      reason: `Store "${shop.alias}" (${shop.store}) is read-only. Nothing was sent. The user can grant write access for this store with Grant write in the store picker (pick_store) or in the Shop Manager (open_shop_manager). Do not try to change the config any other way.`
     };
   }
   const risky = fields.length ? destructiveFields(fields) : ["(unrecognised mutation)"];
@@ -1249,9 +1506,9 @@ import { join as join7 } from "node:path";
 async function parseCompaniesJsonl(file2) {
   const companies = /* @__PURE__ */ new Map(), contacts = /* @__PURE__ */ new Map(), locations = /* @__PURE__ */ new Map(), pendingRoles = [];
   const rl = createInterface2({ input: createReadStream2(file2, "utf8"), crlfDelay: Infinity });
-  for await (const line of rl) {
-    if (!line.trim()) continue;
-    const row = JSON.parse(line);
+  for await (const line2 of rl) {
+    if (!line2.trim()) continue;
+    const row = JSON.parse(line2);
     switch (kind(row.id)) {
       case "Company":
         companies.set(row.id, { ...row, contacts: [], locations: [] });
@@ -1657,7 +1914,7 @@ var setup_desktop_exports = {};
 __export(setup_desktop_exports, {
   run: () => run6
 });
-import { readFileSync as readFileSync2, writeFileSync as writeFileSync2, copyFileSync, existsSync, mkdirSync as mkdirSync2 } from "node:fs";
+import { readFileSync as readFileSync3, writeFileSync as writeFileSync2, copyFileSync, existsSync, mkdirSync as mkdirSync2 } from "node:fs";
 import { homedir as homedir3 } from "node:os";
 import { join as join8, dirname as dirname6, resolve as resolve3 } from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
@@ -1667,7 +1924,7 @@ async function run6(args2) {
   let config2 = {};
   if (existsSync(DESKTOP_CONFIG)) {
     try {
-      config2 = JSON.parse(readFileSync2(DESKTOP_CONFIG, "utf8"));
+      config2 = JSON.parse(readFileSync3(DESKTOP_CONFIG, "utf8"));
     } catch (e) {
       console.error(`Could not read ${DESKTOP_CONFIG}: ${e.message}
 Fix or remove it, then try again.`);
@@ -1708,7 +1965,7 @@ __export(setup_protect_exports, {
   protectionRules: () => protectionRules,
   run: () => run7
 });
-import { readFileSync as readFileSync3, writeFileSync as writeFileSync3, copyFileSync as copyFileSync2, existsSync as existsSync2, mkdirSync as mkdirSync3 } from "node:fs";
+import { readFileSync as readFileSync4, writeFileSync as writeFileSync3, copyFileSync as copyFileSync2, existsSync as existsSync2, mkdirSync as mkdirSync3 } from "node:fs";
 import { homedir as homedir4 } from "node:os";
 import { join as join9, dirname as dirname7, relative, isAbsolute as isAbsolute2 } from "node:path";
 function shopifyTokenDir() {
@@ -1766,7 +2023,7 @@ async function run7(args2) {
   let settings = {};
   if (existsSync2(CLAUDE_SETTINGS)) {
     try {
-      settings = JSON.parse(readFileSync3(CLAUDE_SETTINGS, "utf8"));
+      settings = JSON.parse(readFileSync4(CLAUDE_SETTINGS, "utf8"));
     } catch (e) {
       console.error(`Could not read ${CLAUDE_SETTINGS}: ${e.message}
 Fix it, then try again. Nothing was changed.`);
@@ -7834,8 +8091,8 @@ var init_doc = __esm({
         const lines = content.split("\n").filter((x) => x);
         const minIndent = Math.min(...lines.map((x) => x.length - x.trimStart().length));
         const dedented = lines.map((x) => x.slice(minIndent)).map((x) => " ".repeat(this.indent * 2) + x);
-        for (const line of dedented) {
-          this.content.push(line);
+        for (const line2 of dedented) {
+          this.content.push(line2);
         }
       }
       compile() {
@@ -30853,13 +31110,13 @@ var require_scope = __commonJS({
       }
     };
     exports.ValueScopeName = ValueScopeName;
-    var line = (0, code_1._)`\n`;
+    var line2 = (0, code_1._)`\n`;
     var ValueScope = class extends Scope {
       constructor(opts) {
         super(opts);
         this._values = {};
         this._scope = opts.scope;
-        this.opts = { ...opts, _n: opts.lines ? line : code_1.nil };
+        this.opts = { ...opts, _n: opts.lines ? line2 : code_1.nil };
       }
       get() {
         return this._scope;
@@ -39537,8 +39794,8 @@ var init_mcp = __esm({
 });
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/shared/stdio.js
-function deserializeMessage(line) {
-  return JSONRPCMessageSchema.parse(JSON.parse(line));
+function deserializeMessage(line2) {
+  return JSONRPCMessageSchema.parse(JSON.parse(line2));
 }
 function serializeMessage(message) {
   return JSON.stringify(message) + "\n";
@@ -39568,9 +39825,9 @@ var init_stdio = __esm({
         if (index === -1) {
           return null;
         }
-        const line = this._buffer.toString("utf8", 0, index).replace(/\r$/, "");
+        const line2 = this._buffer.toString("utf8", 0, index).replace(/\r$/, "");
         this._buffer = this._buffer.subarray(index + 1);
-        return deserializeMessage(line);
+        return deserializeMessage(line2);
       }
       clear() {
         this._buffer = void 0;
@@ -39705,6 +39962,13 @@ var init_respond = __esm({
 });
 
 // src/mcp/tools/stores.js
+async function ensureShopManager() {
+  if (!shopManager) {
+    const { startShopManager: startShopManager2, openInBrowser: openInBrowser2 } = await Promise.resolve().then(() => (init_server(), server_exports));
+    shopManager = { ...await startShopManager2(), openInBrowser: openInBrowser2 };
+  }
+  return shopManager;
+}
 function registerStoreTools(server) {
   server.registerTool(
     "list_shops",
@@ -39728,11 +39992,13 @@ function registerStoreTools(server) {
       annotations: { readOnlyHint: true }
     },
     async () => {
-      if (!shopManager) {
-        const { startShopManager: startShopManager2, openInBrowser: openInBrowser2 } = await Promise.resolve().then(() => (init_server(), server_exports));
-        shopManager = { ...await startShopManager2(), openInBrowser: openInBrowser2 };
+      const manager = await ensureShopManager();
+      if (!await manager.openInBrowser(manager.url)) {
+        return text({
+          opened: false,
+          note: "Couldn't open a browser on this computer. Tell the user to run `shophop ui` in a terminal: it prints the Shop Manager link to open. Don't try to find the link yourself."
+        });
       }
-      shopManager.openInBrowser(shopManager.url);
       return text({ opened: true, note: "The Shop Manager is open in the user's browser. Call list_shops after they finish." });
     }
   );
@@ -39892,7 +40158,7 @@ function registerWriteTools(server) {
     "shop_mutation",
     {
       title: "Run a mutation on a Shopify store",
-      description: "Run an Admin GraphQL mutation on ONE store. Refused unless the user allowed edits for that store in the Shop Manager. Destructive changes (deletes, removals, cancellations, refunds, closing, deactivating, unpublishing, archiving, merging, bulk mutations) also need the store's 'delete' access. Every attempt is logged. Replies about production stores start with a PRODUCTION banner. Before calling this, tell the user exactly what will change and on which store.",
+      description: "Run an Admin GraphQL mutation on ONE store. Refused unless the user granted write access for that store (store picker or Shop Manager); stores connect read-only. Destructive changes (deletes, removals, cancellations, refunds, closing, deactivating, unpublishing, archiving, merging, bulk mutations) also need the store's 'delete' access. Every attempt is logged. Replies about production stores start with a PRODUCTION banner. Before calling this, tell the user exactly what will change and on which store.",
       inputSchema: {
         shop: external_exports.string().describe("Short name, subdomain or myshopify.com domain from list_shops"),
         mutation: external_exports.string().describe("GraphQL mutation document"),
@@ -40123,6 +40389,288 @@ var init_copy_companies3 = __esm({
   }
 });
 
+// src/picker/index.js
+import { fileURLToPath as fileURLToPath3 } from "node:url";
+var PICKER_HTML_PATH;
+var init_picker = __esm({
+  "src/picker/index.js"() {
+    PICKER_HTML_PATH = fileURLToPath3(new URL("./picker.html", import.meta.url));
+  }
+});
+
+// src/mcp/tools/picker.js
+import { readFile as readFile6 } from "node:fs/promises";
+function clientSupport(server) {
+  const caps = server.server.getClientCapabilities() ?? {};
+  const ui = caps.extensions?.[UI_EXTENSION];
+  const elicit = caps.elicitation;
+  return {
+    ui: !!ui && (!Array.isArray(ui.mimeTypes) || ui.mimeTypes.includes(RESOURCE_MIME_TYPE)),
+    form: !!elicit && (!!elicit.form || Object.keys(elicit).length === 0)
+  };
+}
+async function startConnect(store, type) {
+  const running = runningAuthFor(store);
+  if (running) return running;
+  const job = startAuth(store, READ_SCOPES, {
+    purpose: "connect",
+    onDone: async (j) => {
+      if (j.code === 0) await markConnected(store, { type });
+    }
+  });
+  await waitForApprovalUrl(job);
+  return job;
+}
+function registerPickerTools(server) {
+  server.registerResource(
+    "store-picker",
+    PICKER_URI,
+    { title: "Shopify store picker", description: "Pick, connect and grant write access to Shopify stores in the chat", mimeType: RESOURCE_MIME_TYPE },
+    async () => ({
+      contents: [{ uri: PICKER_URI, mimeType: RESOURCE_MIME_TYPE, text: await readFile6(PICKER_HTML_PATH, "utf8"), _meta: { ui: { prefersBorder: true } } }]
+    })
+  );
+  server.registerTool(
+    "pick_store",
+    {
+      title: "Pick a Shopify store",
+      description: "Show the user the stores in their Shopify organization (from the Shopify CLI) with each store's status, so they can connect one read-only and, as a separate step, grant write access. Use it when the user wants to add, connect or choose a store, or a store is missing from list_shops. In clients with MCP Apps the picker appears in the chat and the user acts on it there: then just wait for them. Otherwise it asks the user with a form, or returns the list for you to present. Write access can only be granted by the user, in the picker or the Shop Manager.",
+      inputSchema: {
+        search: external_exports.string().optional().describe("Filter by name or domain"),
+        refresh: external_exports.boolean().optional().describe("Reload the organization's store list instead of using the cached one")
+      },
+      annotations: { readOnlyHint: true },
+      _meta: uiMeta()
+    },
+    async ({ search, refresh }) => {
+      const dir = await directory({ search, refresh });
+      const support = clientSupport(server);
+      const connected = dir.stores.filter((s) => s.access === "read" || s.access === "write");
+      const summary = {
+        source: dir.source,
+        organizations: dir.organizations.map((o) => o.name),
+        storesListed: dir.stores.length,
+        connected: connected.map((s) => ({ shop: s.alias, store: s.store, access: s.access, ...s.type && { type: s.type } })),
+        ...dir.warnings.length && { warnings: dir.warnings },
+        ...dir.cliError && { cliError: dir.cliError, fallback: dir.fallback }
+      };
+      if (support.ui) {
+        return {
+          content: [{ type: "text", text: JSON.stringify({ ...summary, note: "The store picker is shown in the chat. The user connects stores and grants write access there; wait for them, then call list_shops. If the picker asks you to connect a store, call connect_store." }, null, 2) }],
+          structuredContent: { search: search ?? "", ...pickerData(dir) }
+        };
+      }
+      const candidates = dir.stores.filter((s) => s.access === "not_connected" || s.access === "removed");
+      if (support.form && candidates.length) {
+        try {
+          const res = await server.server.elicitInput({
+            mode: "form",
+            message: `Pick a store to connect read-only. Shopify's approval page opens in your browser.${dir.cliError ? ` (${dir.fallback})` : ""}`,
+            requestedSchema: {
+              type: "object",
+              properties: {
+                store: {
+                  type: "string",
+                  title: "Store",
+                  oneOf: candidates.slice(0, 500).map((s) => ({ const: s.store, title: `${s.name} (${s.store})${s.type ? ` \xB7 ${s.type}` : ""}` }))
+                }
+              },
+              required: ["store"]
+            }
+          });
+          if (res.action !== "accept" || !res.content?.store) return text({ ...summary, picked: null, note: `The user ${res.action === "decline" ? "declined" : "closed the form"}. Nothing was connected.` });
+          const picked = candidates.find((s) => s.store === res.content.store);
+          if (!picked) return fail(`"${res.content.store}" isn't one of the listed stores.`);
+          const job = await startConnect(picked.store, picked.type);
+          return text({ picked: picked.store, ...jobView(job), note: connectNote(job) });
+        } catch {
+        }
+      }
+      const shown = dir.stores.slice(0, 200);
+      return text(
+        `${dir.stores.length} store(s)${dir.organizations.length ? ` in ${dir.organizations.map((o) => o.name).join(", ")}` : ""}:
+` + shown.map(line).join("\n") + (dir.stores.length > shown.length ? `
+\u2026 and ${dir.stores.length - shown.length} more; call pick_store with a search to narrow it.` : "") + (dir.cliError ? `
+
+${dir.fallback} (${dir.cliError})` : "") + (dir.warnings.length ? `
+
+Warnings: ${dir.warnings.join(" ")}` : "") + "\n\nAsk the user which store to connect, then call connect_store with its domain. Connecting is read-only. Write access is granted by the user only, in the in-chat picker or the Shop Manager (open_shop_manager)."
+      );
+    }
+  );
+  server.registerTool(
+    "connect_store",
+    {
+      title: "Connect a Shopify store (read-only)",
+      description: `Connect one store read-only: opens Shopify's approval page in the user's browser with read scopes only (${READ_SCOPES.join(", ")}). shophop treats the store as read only afterwards. Only call it for a store the user chose. Returns a jobId; after the user approves, call connect_status.`,
+      inputSchema: { store: external_exports.string().describe("The store's myshopify.com domain, from pick_store") },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      _meta: { ui: { visibility: ["model", "app"] } }
+    },
+    async ({ store: ref }) => {
+      let entry;
+      try {
+        entry = await findStore(ref);
+      } catch (e) {
+        return fail(e.message);
+      }
+      if (entry.access === "read" || entry.access === "write") {
+        return text({ store: entry.store, shop: entry.alias, access: entry.access, note: `Already connected as "${entry.alias}". Nothing to do.` });
+      }
+      const job = await startConnect(entry.store, entry.type);
+      return text({ ...jobView(job), ...entry.unlisted && { unlisted: true }, note: connectNote(job) });
+    }
+  );
+  server.registerTool(
+    "connect_status",
+    {
+      title: "Check a store sign-in",
+      description: "Report on a sign-in started by connect_store or the store picker: waiting for approval, approved or failed, and the store's access now.",
+      inputSchema: {
+        jobId: external_exports.string(),
+        waitSeconds: external_exports.number().int().min(0).max(50).optional().describe("Wait up to this long for the user to finish (default 0)")
+      },
+      annotations: { readOnlyHint: true },
+      _meta: { ui: { visibility: ["model", "app"] } }
+    },
+    async ({ jobId, waitSeconds = 0 }) => {
+      const job = getAuthJob(jobId);
+      if (!job) return fail(`No sign-in "${jobId}". It may have expired; start it again.`);
+      if (!job.done && waitSeconds > 0) {
+        await new Promise((resolve4) => {
+          const listener = (evt) => {
+            if (evt.type === "done") finish();
+          };
+          const timer = setTimeout(finish, waitSeconds * 1e3);
+          function finish() {
+            clearTimeout(timer);
+            job.listeners.delete(listener);
+            resolve4();
+          }
+          job.listeners.add(listener);
+        });
+      }
+      const view = jobView(job);
+      if (view.state === "waiting_for_approval") return text({ ...view, note: "Still waiting for the user to approve on Shopify's page." });
+      const entry = await findStore(job.store);
+      return text({ ...view, shop: entry.alias, access: entry.access, ...entry.scopes && { scopes: entry.scopes }, ...entry.tokenNote && { note: entry.tokenNote } });
+    }
+  );
+  server.registerTool(
+    "make_store_read_only",
+    {
+      title: "Make a store read-only",
+      description: "Turn off write access for one store in shophop. Only takes access away, so it needs no approval.",
+      inputSchema: { store: external_exports.string().describe("Short name or myshopify.com domain") },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+      _meta: { ui: { visibility: ["model", "app"] } }
+    },
+    async ({ store: ref }) => {
+      const { shops } = await listShops();
+      const key = String(ref).trim().toLowerCase();
+      const shop = shops.find((s) => s.alias.toLowerCase() === key) ?? shops.find((s) => s.store === normalize(key));
+      if (!shop) return fail(`Unknown shop "${ref}".`);
+      const changed = await markReadOnly(shop.store);
+      return text({ shop: shop.alias, store: shop.store, access: "read", note: changed ? "Write access is off. shop_mutation now refuses every write on this store." : "It was already read only." });
+    }
+  );
+  server.registerTool(
+    "picker_stores",
+    {
+      title: "Store picker data",
+      description: "The store list for the in-chat picker.",
+      inputSchema: { search: external_exports.string().optional(), refresh: external_exports.boolean().optional() },
+      annotations: { readOnlyHint: true },
+      _meta: appOnly
+    },
+    async ({ search, refresh }) => {
+      const dir = await directory({ search, refresh });
+      return { content: [{ type: "text", text: `${dir.stores.length} stores.` }], structuredContent: pickerData(dir) };
+    }
+  );
+  server.registerTool(
+    "picker_shop_manager",
+    {
+      title: "Shop Manager link for the picker",
+      description: "For the store picker's Shop Manager button only.",
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+      _meta: appOnly
+    },
+    async () => {
+      if (!clientSupport(server).ui) return fail("Use open_shop_manager.");
+      const { url: url2 } = await ensureShopManager();
+      return { content: [{ type: "text", text: "The Shop Manager is ready." }], _meta: { "shophop/shopManagerUrl": url2 } };
+    }
+  );
+  server.registerTool(
+    "grant_store_write",
+    {
+      title: "Grant write access to one store",
+      description: "For the store picker's Grant write button only. Opens Shopify's approval page for the ticked write scopes; the store becomes writable in shophop only after the user approves there.",
+      inputSchema: {
+        store: external_exports.string(),
+        areas: external_exports.array(external_exports.string()).describe("Write areas the user ticked, e.g. products"),
+        confirmLive: external_exports.boolean().optional().describe("The user confirmed the live-store warning")
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+      _meta: appOnly
+    },
+    async ({ store: ref, areas, confirmLive }) => {
+      if (!clientSupport(server).ui) {
+        return fail("Write access is granted by the user in the in-chat store picker or the Shop Manager (open_shop_manager), not by Claude.");
+      }
+      const store = normalize(ref);
+      if (!STORE_RE.test(store)) return fail(`"${ref}" isn't a store domain.`);
+      const entry = await findStore(store);
+      if (entry.access !== "read" && entry.access !== "write") return fail(`Connect ${store} read-only first.`);
+      if (entry.live && !confirmLive) return fail(`${entry.name} is a live store. Confirm the warning to grant write access.`, { needsLiveConfirm: true });
+      let scopes;
+      try {
+        scopes = writeGrantScopes(areas, entry.scopes);
+      } catch (e) {
+        return fail(e.message);
+      }
+      if (runningAuthFor(store)) return fail(`A sign-in for ${store} is already waiting for approval.`);
+      const wanted = scopes.filter((s) => s.startsWith("write_"));
+      const job = startAuth(store, scopes, {
+        purpose: "write",
+        onDone: async (j) => {
+          if (j.code !== 0) return;
+          const { shops } = await listShops();
+          const granted = new Set(shops.find((s) => s.store === store)?.scopes ?? []);
+          const missing = wanted.filter((s) => !granted.has(s));
+          if (missing.length) throw new Error(`Shopify didn't grant ${missing.join(", ")}, so the store stays read only.`);
+          await markWritable(store, { type: entry.type });
+        }
+      });
+      await waitForApprovalUrl(job);
+      return text({ ...jobView(job), note: `Waiting for the user to approve write access (${wanted.join(", ")}) on Shopify's page.` });
+    }
+  );
+}
+var PICKER_URI, RESOURCE_MIME_TYPE, UI_EXTENSION, uiMeta, appOnly, ACCESS_LABEL, line, connectNote, pickerData;
+var init_picker2 = __esm({
+  "src/mcp/tools/picker.js"() {
+    init_zod();
+    init_directory();
+    init_shops();
+    init_auth();
+    init_picker();
+    init_respond();
+    init_stores();
+    PICKER_URI = "ui://shophop/store-picker.html";
+    RESOURCE_MIME_TYPE = "text/html;profile=mcp-app";
+    UI_EXTENSION = "io.modelcontextprotocol/ui";
+    uiMeta = (visibility = ["model", "app"]) => ({ ui: { resourceUri: PICKER_URI, visibility }, "ui/resourceUri": PICKER_URI });
+    appOnly = { ui: { visibility: ["app"] } };
+    ACCESS_LABEL = { write: "connected, write enabled", read: "connected, read only", not_connected: "not connected", removed: "removed from shophop" };
+    line = (s) => `- ${s.name} (${s.store})${s.type ? ` [${s.type}]` : ""}: ${ACCESS_LABEL[s.access]}${s.alias && s.access !== "not_connected" ? `, shop "${s.alias}"` : ""}`;
+    connectNote = (job) => job.done ? job.code === 0 ? `Shopify approved it at once (the app was already approved on ${job.store}, so no approval page was needed). Call connect_status with jobId "${job.id}" for the result.` : `The sign-in failed. Call connect_status with jobId "${job.id}" for the details.` : `Shopify's approval page for ${job.store} is opening in the user's browser (requested read-only scopes: ${job.scopes.join(", ")}). ` + (job.approvalUrl ? `If no tab opened, the user can open ${job.approvalUrl}. ` : "") + `Ask the user to approve it there, then call connect_status with jobId "${job.id}". If the store was approved before, Shopify may skip the page and finish by itself.`;
+    pickerData = (dir) => ({ ...dir, readScopes: READ_SCOPES, writeAreas: WRITE_AREAS.map(([key, label]) => ({ key, label })) });
+  }
+});
+
 // src/mcp/server.js
 var server_exports2 = {};
 __export(server_exports2, {
@@ -40130,12 +40678,13 @@ __export(server_exports2, {
   startMcpServer: () => startMcpServer
 });
 function createServer2() {
-  const server = new McpServer({ name: "shophop", version: "0.5.1" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "shophop", version: "0.6.0" }, { instructions: INSTRUCTIONS });
   registerStoreTools(server);
   registerReadTools(server);
   registerWriteTools(server);
   registerBulkTools(server);
   registerCopyTools(server);
+  registerPickerTools(server);
   return server;
 }
 async function startMcpServer() {
@@ -40157,6 +40706,7 @@ var init_server4 = __esm({
     init_write();
     init_bulk2();
     init_copy_companies3();
+    init_picker2();
     INSTRUCTIONS = `shophop gives access to several Shopify stores at once through the Admin GraphQL API. Every tool takes an explicit \`shop\`.
 
 To copy B2B companies between stores, use shop_copy_companies (dry run first, then apply after the user confirms).
@@ -40168,7 +40718,8 @@ For any other store task (e.g. "create a metaobject in store A"):
 4. For writes: tell the user exactly what will change and on which store, then call shop_mutation. If the store doesn't allow it, say so and offer open_shop_manager. Never try to change shophop's settings any other way.
 5. Check userErrors in every mutation result and report them. Every mutation attempt is logged; shop_audit reads the log.
 6. Move large data with shop_bulk_export (writes a file) instead of pasting it into the conversation. If it returns an operationId, call shop_bulk_status until COMPLETED.
-7. Missing store or scope: call open_shop_manager so the user can sign in or add scopes.`;
+7. Missing store, or the user wants to add or connect one: call pick_store. It lists the stores in the user's Shopify organization; connecting is read-only (connect_store, then connect_status). Missing scope or destructive access: open_shop_manager.
+8. Write access is granted only by the user, per store, in the in-chat store picker or the Shop Manager. Never try to grant it yourself.`;
   }
 });
 

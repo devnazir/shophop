@@ -10,13 +10,13 @@ Every shophop tool takes an explicit `shop`, so several stores can be used in th
 ## Before anything
 
 1. `list_shops`: map the user's words to an alias. Check `writable`, `allowDestructive`, `production` and `scopes`. If `shopifyCli.warning` is set, mention it.
-2. Missing store or scope: call `open_shop_manager` and let the user sign in. Never edit `~/.config/shophop/` or call the Shop Manager's HTTP API yourself.
+2. Missing store, or the user wants to add one: call `pick_store` (stores from their Shopify organization; connecting is read-only). Missing scope or delete access: `open_shop_manager`. Write access is granted only by the user, in the picker or the Shop Manager. Never edit `~/.config/shophop/` or call the Shop Manager's HTTP API yourself.
 
 ## Rules
 
 - **Read first.** Use `shop_query` (and `shop_schema` for exact field names) before any write.
 - **Writes** go through `shop_mutation`. Before calling it, say exactly what changes and on which store. It refuses:
-  - read-only stores (the user can make one writable in the Shop Manager)
+  - read-only stores (the user can grant write access with Grant write in the store picker, or in the Shop Manager)
   - destructive changes (deletes, removals, cancellations, refunds, closing, deactivating, unpublishing, archiving, merging, bulk mutations) unless the store allows them
 - **Production.** Results about a production store start with a `PRODUCTION` banner. Repeat it to the user before any write there.
 - **Copies into production** (dev → prod, prod → prod) need the user's approval in the Shop Manager. Never approve on their behalf.

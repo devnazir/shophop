@@ -36,15 +36,20 @@ export function makeEnv({ config = {}, sessions = [], stores = {}, version = "4.
   };
 }
 
-export async function connect(env) {
-  const client = new Client({ name: "test", version: "0" });
+// `capabilities` lets a test act as a client with MCP Apps UI or elicitation support; `onElicit` answers elicitations.
+export async function connect(env, { capabilities, onElicit } = {}) {
+  const client = new Client({ name: "test", version: "0" }, capabilities ? { capabilities } : undefined);
+  if (onElicit) {
+    const { ElicitRequestSchema } = await import("@modelcontextprotocol/sdk/types.js");
+    client.setRequestHandler(ElicitRequestSchema, (req) => onElicit(req.params));
+  }
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(ROOT, "bin", "shophop.js")], env, stderr: "ignore" }));
   const call = async (name, args = {}) => {
     const r = await client.callTool({ name, arguments: args });
     const texts = r.content.map((c) => c.text);
     let json;
     for (const t of texts) { try { json = JSON.parse(t); break; } catch {} }
-    return { isError: !!r.isError, texts, json, all: texts.join("\n") };
+    return { isError: !!r.isError, texts, json, all: texts.join("\n"), structured: r.structuredContent };
   };
   return { client, call, close: () => client.close() };
 }

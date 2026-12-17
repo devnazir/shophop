@@ -11,7 +11,7 @@ export function registerWriteTools(server) {
     {
       title: "Run a mutation on a Shopify store",
       description:
-        "Run an Admin GraphQL mutation on ONE store. Refused unless the user allowed edits for that store in the Shop Manager. " +
+        "Run an Admin GraphQL mutation on ONE store. Refused unless the user granted write access for that store (store picker or Shop Manager); stores connect read-only. " +
         "Destructive changes (deletes, removals, cancellations, refunds, closing, deactivating, unpublishing, archiving, merging, bulk mutations) also need the store's 'delete' access. Every attempt is logged. " +
         "Replies about production stores start with a PRODUCTION banner. Before calling this, tell the user exactly what will change and on which store.",
       inputSchema: {
